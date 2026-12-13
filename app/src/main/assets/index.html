@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>古籍下载器</title>
+<script src="https://cdn.jsdelivr.net/npm/opencc-js@1.0.5/dist/umd/full.js"></script>
+<style>
+:root{--bg:#faf6ee;--card:#fff;--fg:#2b2418;--mute:#7a6e5a;--ac:#8c3b2a;--bd:#e3d9c3}
+@media (prefers-color-scheme:dark){:root{--bg:#1b1812;--card:#26221a;--fg:#efe7d6;--mute:#a89c84;--ac:#d4785f;--bd:#3a3427}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 sans-serif;padding:16px}
+h1{font-size:22px;margin:0 0 4px}.m{color:var(--mute);font-size:13px}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px;margin:12px 0}
+input[type=text],input[type=number]{width:100%;font:inherit;padding:8px;border:1px solid var(--bd);border-radius:8px;background:var(--bg);color:var(--fg)}
+button{font:inherit;font-size:15px;border:1px solid var(--ac);background:transparent;color:var(--ac);border-radius:8px;padding:9px 14px;margin:6px 6px 0 0}
+button.p{background:var(--ac);color:var(--bg)}button:disabled{opacity:.4}
+progress{width:100%}#log{font-size:12px;color:var(--mute);max-height:30vh;overflow:auto;white-space:pre-wrap}
+</style></head><body>
+<h1>古籍下载器</h1><div class="m">从维基文库下载古籍,可转简体,导出 TXT / EPUB</div>
+<div class="c">
+<label>书名(维基文库页面标题,如:論語、道德經)</label>
+<input type="text" id="t" placeholder="論語">
+<div style="margin:10px 0"><label><input type="checkbox" id="s" checked> 转换为简体</label></div>
+<label>只下载前 N 章(0 = 全部,建议先试 3)</label>
+<input type="number" id="lim" value="3" min="0">
+<button class="p" id="go">开始下载</button><button id="stop" disabled>停止</button>
+<progress id="pg" value="0" max="1" hidden></progress>
+<div id="log"></div>
+</div>
+<div class="c"><button id="txt" disabled>保存 TXT</button><button id="epub" disabled>保存 EPUB</button>
+<div class="m" style="margin-top:8px">内容来自维基文库,多为公版,页面校注可能适用 CC BY-SA,请保留出处。</div></div>
+<script>
+"use strict";
+const $=i=>document.getElementById(i),HOST="zh.wikisource.org";
+const log=s=>{const l=$("log");l.textContent+=s+"\n";l.scrollTop=l.scrollHeight};
+let conv=null,book="",chs=[],stop=false;
+try{if(window.OpenCC)conv=OpenCC.Converter({from:"hk",to:"cn"})}catch(e){}
+if(!conv){$("s").checked=false;$("s").disabled=true;log("繁转简组件未加载(需要联网),已关闭转换。")}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function api(p){
+  const u=`https://${HOST}/w/api.php?`+new URLSearchParams({...p,format:"json",formatversion:"2",origin:"*"});
+  for(let i=0;i<3;i++){try{const r=await fetch(u);if(!r.ok)throw new Error("HTTP "+r.status);return await r.json()}catch(e){if(i==2)throw e;await sleep(1500*(i+1))}}
+}
+async function list(title){
+  const d=await api({action:"parse",page:title,prop:"links",redirects:1});
+  if(d.error)throw new Error("找不到页面「"+title+"」");
+  const real=d.parse.title,pre=real+"/",seen=new Set(),out=[];
+  for(const l of d.parse.links)if(l.ns===0&&l.exists!==false&&l.title.startsWith(pre)&&!seen.has(l.title)){seen.add(l.title);out.push(l.title)}
+  if(!out.length){const r=await api({action:"query",list:"allpages",apprefix:pre,apnamespace:0,aplimit:"max"});r.query.allpages.forEach(p=>out.push(p.title))}
+  return{real,out:out.length?out:[real]};
+}
+async function text(t){
+  const r=await api({action:"query",prop:"extracts",explaintext:1,exsectionformat:"plain",titles:t,redirects:1});
+  return((r.query.pages[0]||{}).extract||"").replace(/\n{3,}/g,"\n\n").trim();
+}
+$("go").onclick=async()=>{
+  const t=$("t").value.trim();if(!t)return;
+  stop=false;chs=[];$("log").textContent="";["txt","epub"].forEach(i=>$(i).disabled=true);
+  $("go").disabled=true;$("stop").disabled=false;$("pg").hidden=false;
+  try{
+    const{real,out}=await list(t);let titles=out;const n=+$("lim").value;if(n>0)titles=titles.slice(0,n);
+    const c=$("s").checked&&conv?conv:(x=>x);book=c(real);$("pg").max=titles.length;$("pg").value=0;
+    log(`《${book}》共 ${out.length} 个页面,本次下载 ${titles.length} 个`);
+    for(let i=0;i<titles.length&&!stop;i++){
+      let b;try{b=await text(titles[i])}catch(e){b="[下载失败]"}
+      chs.push({t:c(titles[i].includes("/")?titles[i].split("/").slice(1).join("/"):titles[i]),b:c(b)});
+      $("pg").value=i+1;log(`${i+1}/${titles.length} ${titles[i]}(${b.length} 字)`);await sleep(800);
+    }
+    log(stop?"已停止。":"完成。");
+  }catch(e){log("出错:"+e.message)}
+  $("go").disabled=false;$("stop").disabled=true;
+  if(chs.length)["txt","epub"].forEach(i=>$(i).disabled=false);
+};
+$("stop").onclick=()=>{stop=true};
+
+function out(name,mime,blob){
+  const f=new FileReader();f.onload=()=>{const b64=f.result.split(",")[1];
+    if(window.Android)Android.save(name,mime,b64);
+    else{const a=document.createElement("a");a.href=f.result;a.download=name;a.click()}};
+  f.readAsDataURL(blob);
+}
+const safe=()=>(book||"book").replace(/[\\/:*?"<>|]/g,"_");
+$("txt").onclick=()=>out(safe()+".txt","text/plain",new Blob([book+"\n\n"+chs.map(c=>`【${c.t}】\n${c.b}`).join("\n\n")],{type:"text/plain"}));
+
+const T=(()=>{const t=new 
